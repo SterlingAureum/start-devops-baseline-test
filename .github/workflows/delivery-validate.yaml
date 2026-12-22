@@ -1,0 +1,134 @@
+name: Sandbox delivery checks
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sandbox-delivery-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+  BOOTSTRAP: 8b4683b4067a68584e4f4fb4c79001cec77e7aa6
+  UPSTREAM: e634ff3bc9e5ff7be5f6880cf842e99e5aa199e1
+
+jobs:
+  template-integrity:
+    name: delivery template-integrity
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    outputs:
+      checked_sha: ${{ steps.compare.outputs.checked_sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: candidate
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Get the pinned verifier for the initial base only
+        if: env.BASE == env.BOOTSTRAP
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: SterlingAureum/startup-devops-baseline
+          ref: ${{ env.UPSTREAM }}
+          path: bootstrap
+          sparse-checkout: scripts/delivery
+          persist-credentials: false
+      - name: Check the actual GitHub snapshot with baseline code
+        id: compare
+        env:
+          GIT_NO_REPLACE_OBJECTS: '1'
+          GIT_NO_LAZY_FETCH: '1'
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          repo="$GITHUB_WORKSPACE/candidate"
+          read_git() { git -C "$repo" "$@"; }
+          fail() { echo "::error::$1"; exit 1; }
+          [[ "$GITHUB_REPOSITORY_ID" == 1506892678 ]] || fail wrong_repository
+          [[ "$BASE" =~ ^[0-9a-f]{40}$ && "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]] || fail invalid_revision
+          [[ "$(read_git rev-parse HEAD)" == "$GITHUB_SHA" ]] || fail wrong_checkout
+          main=$(read_git rev-parse --verify refs/remotes/origin/main)
+          case "$GITHUB_EVENT_NAME" in
+            pull_request)
+              [[ "$GITHUB_BASE_REF" == main && "$GITHUB_REF" =~ ^refs/pull/[0-9]+/merge$ ]] || fail wrong_target
+              [[ "$BASE" == "$main" ]] || fail base_moved
+              [[ "$PR_HEAD" =~ ^[0-9a-f]{40}$ ]] || fail invalid_head
+              [[ "$(read_git rev-list -1 --parents "$GITHUB_SHA")" == "$GITHUB_SHA $BASE $PR_HEAD" ]] || fail wrong_parents
+              ;;
+            push)
+              [[ "$GITHUB_REF" == refs/heads/main && "$GITHUB_SHA" == "$main" ]] || fail wrong_push_tip
+              [[ "$(read_git rev-parse "$GITHUB_SHA^1")" == "$BASE" ]] || fail unexpected_first_parent
+              read_git rev-parse --verify "$GITHUB_SHA^2" >/dev/null || fail expected_merge_commit
+              ;;
+            *) fail unexpected_event ;;
+          esac
+          echo "Event $GITHUB_EVENT_NAME base=$BASE head=$PR_HEAD checked=$GITHUB_SHA tree=$(read_git rev-parse "$GITHUB_SHA^{tree}")"
+          source_repo="$repo"
+          source_sha="$BASE"
+          if [[ "$BASE" == "$BOOTSTRAP" ]]; then
+            source_repo="$GITHUB_WORKSPACE/bootstrap"
+            source_sha="$UPSTREAM"
+            [[ "$(git -C "$source_repo" rev-parse HEAD)" == "$source_sha" ]] || fail wrong_seed
+            read_git diff --quiet --no-ext-diff "$BASE" "$GITHUB_SHA" -- .github/CODEOWNERS || fail owners_changed
+          else
+            read_git diff --quiet --no-ext-diff "$BASE" "$GITHUB_SHA" -- .github scripts || fail control_change
+          fi
+          trusted=$(mktemp -d)
+          trap 'rm -rf "$trusted"' EXIT
+          for file in common.py template_inputs.py template_integrity.py; do
+            path="scripts/delivery/$file"
+            oid=$(git -C "$source_repo" rev-parse --verify "$source_sha:$path")
+            [[ "$(read_git ls-tree "$GITHUB_SHA" -- "$path" | cut -f1)" == "100644 blob $oid" ]] || fail verifier_changed
+            git -C "$source_repo" cat-file blob "$oid" > "$trusted/$file"
+          done
+          echo "Verifier source $source_sha"
+          python3 -I -m pip install --disable-pip-version-check --only-binary=:all: --target "$trusted/deps" PyYAML==6.0.3
+          # A disconnected local commit exercises a real lock without publishing an asset.
+          tree=$(read_git rev-parse --verify "$GITHUB_SHA:fixtures/reference")
+          fixture=$(read_git -c user.name=Sandbox -c user.email=fixture@example.invalid commit-tree "$tree" -m reference)
+          python3 -I - "$trusted" "$repo" "$BASE" "$GITHUB_SHA" "$fixture" <<'PY'
+          import json, os, sys
+          from pathlib import Path
+          trusted, repo, base, head, fixture = sys.argv[1:]
+          sys.path[:0] = [trusted, trusted + "/deps"]
+          import template_integrity
+          sample = template_integrity.inspect(Path(repo), "scan", head=fixture)
+          if (sample["status"] != "consistent" or sample["issues"]
+                  or [r["id"] for r in sample["assets"]] != ["templates/kustomize/sandbox/1.0.0"]):
+              sys.exit("Invalid reference fixture")
+          print("Synthetic fixture verified", sample["assets"][0]["closure_sha256"])
+          result = template_integrity.inspect(Path(repo), "compare", base=base, head=head)
+          print(json.dumps(result, sort_keys=True))
+          if (result.get("base") != base or result.get("head") != head or result["issues"]
+                  or result["status"] not in ("empty", "unchanged")):
+              sys.exit("Template comparison rejected or publication requires independent review")
+          with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+              print("checked_sha=" + head, file=output)
+          PY
+
+  quality-gates:
+    name: delivery quality-gates
+    needs: [template-integrity]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions: {}
+    steps:
+      - name: Require successful comparison of this exact event
+        env:
+          RESULT: ${{ needs.template-integrity.result }}
+          CHECKED: ${{ needs.template-integrity.outputs.checked_sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "Comparison result=$RESULT checked=$CHECKED expected=$GITHUB_SHA"
+          [[ "$RESULT" == success && -n "$CHECKED" && "$CHECKED" == "$GITHUB_SHA" ]]
