@@ -13,6 +13,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           path: subjects
+          ref: refs/pull/8/merge
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -116,5 +117,20 @@ jobs:
                      "rejected", ["published_content_changed"])
               expect("second_new_base_import", verifier.inspect(repo, "compare", base=current, head=second, authority=source),
                      "rejected", ["published_content_changed", "authority_mismatch"])
-          print("PASS isolated catalogs only. No promotion or publication.")
+          proposal = "292c11f3f96dcab5dac8a0022b2cdd8fd14cd9aa"
+          resubmitted = "ed67ccddd03a4b406159d867f21fe19211cec73f"
+          require(git("rev-parse", "HEAD") == proposal, "test merge changed")
+          require(git("rev-list", "-1", "--parents", proposal).split() == [proposal, live, resubmitted], "wrong test merge")
+          require(git("rev-parse", proposal + "^{tree}") == "cc88f83756fa0a8dd37833746686724b6350124d", "unexpected resolution")
+          rows = git("ls-tree", proposal, "--", "templates", "components", "delivery")
+          require(git("mktree", data=rows + "\n") == tree(b, "fixtures/catalog"), "different candidate bytes")
+          require(tree(proposal, "fixtures/catalog") == tree(live, "fixtures/catalog"), "reviewed catalog changed")
+          print("REVISIONS test_merge", proposal, "parents", live, resubmitted)
+          expect("resubmitted_scan", verifier.inspect(repo, "scan", head=proposal), "consistent")
+          expect("resubmitted_closed", verifier.inspect(repo, "compare", base=live, head=proposal), "review_required")
+          expect("resubmitted_authority", verifier.inspect(repo, "compare", base=live, head=proposal, authority=source),
+                 "rejected", ["authority_mismatch"])
+          expect("resubmitted_catalog", verifier.inspect(repo, "compare", base=current, head=proposal, authority=source),
+                 "rejected", ["published_content_changed", "authority_mismatch"])
+          print("PASS exact hosted test merge checked. No promotion or publication.")
           PY
