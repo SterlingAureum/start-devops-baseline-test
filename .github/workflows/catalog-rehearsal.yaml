@@ -24,7 +24,7 @@ jobs:
           persist-credentials: false
       - name: Check origin, old base and live protected base
         env:
-          EXPECTED_MAIN: ad9c8c492e6f112082ad537672329d2a5fce49cc
+          EXPECTED_MAIN: cb62ca423ecf46afebdd25ccab4a03ebdc320bd9
         shell: bash
         run: |
           set -euo pipefail
