@@ -37,8 +37,24 @@ live PR merge ref before admission. If it changed, obtain a fresh PR event
 and verify that revision. A successful check shown on the head alone
 does not identify the tested merge. The final push has its own commit ID.
 
-A pull request can edit its own workflow. The two Actions jobs cannot
-attest to their own identity. A separately managed GitHub App must issue
-`trusted template admission` before accepting any shared publication.
-Keep its credentials outside this repository. Do not accept a same-name
-Actions job as a substitute.
+## Review model
+
+Use two required checks from GitHub Actions, strict updates, protected
+verifier code and independent human review. Maintainers must inspect
+changes to the workflow itself. Its source App ID cannot identify a
+specific workflow implementation.
+
+A separately managed GitHub App can supply an additional check named
+`trusted template admission` for a stronger trust boundary. Keep its
+credentials outside the candidate repository. The standard rehearsal
+requires no custom App and leaves live sharing closed.
+
+## Import rehearsal
+
+`fixtures/catalog` is an isolated copy of the managed roots from the
+[pinned public example](https://github.com/SterlingAureum/startup-devops-baseline/tree/e634ff3bc9e5ff7be5f6880cf842e99e5aa199e1/delivery/examples/template-integrity/sample).
+It includes Helm and Kustomize inputs, a component and their records.
+Treat it as a separate repository root for source comparison. The
+ordinary required checks cover the active roots and reference sample.
+Compare this additional catalog separately before approval. Never
+deploy the catalog or treat it as a publication authorization.
