@@ -1,0 +1,34 @@
+name: Sandbox access check
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened]
+
+permissions: {}
+
+jobs:
+  event-check:
+    if: github.repository_id == '1506892678' && github.head_ref == 'test/merge-gate-baseline'
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Verify the sandbox pull request context
+        shell: python
+        run: |
+          import json
+          import os
+
+          with open(os.environ["GITHUB_EVENT_PATH"], encoding="utf-8") as stream:
+              event = json.load(stream)
+          pr = event["pull_request"]
+          for side in ("base", "head"):
+              if pr[side]["repo"]["id"] != 1506892678:
+                  raise SystemExit("Unexpected repository")
+          if pr["base"]["sha"] == pr["head"]["sha"]:
+              raise SystemExit("Expected a distinct test commit")
+          if os.environ["GITHUB_REF"] != f"refs/pull/{pr['number']}/merge":
+              raise SystemExit("Expected a pull request merge ref")
+          print("Base", pr["base"]["sha"])
+          print("Head", pr["head"]["sha"])
+          print("Test merge", os.environ["GITHUB_SHA"])
