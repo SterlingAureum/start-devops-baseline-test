@@ -1,0 +1,120 @@
+name: Verify competing catalogs
+on:
+  push:
+    branches: [test/stage-2b-catalog-check]
+permissions:
+  contents: read
+jobs:
+  check:
+    name: Sandbox catalog comparison
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          path: subjects
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: SterlingAureum/startup-devops-baseline
+          ref: e634ff3bc9e5ff7be5f6880cf842e99e5aa199e1
+          path: publisher
+          sparse-checkout: delivery/examples/template-integrity/sample
+          persist-credentials: false
+      - name: Check origin, old base and live protected base
+        env:
+          EXPECTED_MAIN: ad9c8c492e6f112082ad537672329d2a5fce49cc
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          python3 -I -m pip install --disable-pip-version-check --only-binary=:all: --target "$RUNNER_TEMP/deps" PyYAML==6.0.3
+          python3 -I - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+          import subprocess
+          import sys
+
+          os.environ.update(GIT_NO_REPLACE_OBJECTS="1", GIT_NO_LAZY_FETCH="1")
+          root = Path(os.environ["GITHUB_WORKSPACE"])
+          repo, publisher = root / "subjects", root / "publisher"
+          old = "ad9c8c492e6f112082ad537672329d2a5fce49cc"
+          a = "4b7ad9cca5355a3b47e020895bbff3ecf208e293"
+          b = "4852b4d8c11985cccfa68bf5a413b54a2f20d532"
+          authority = "e634ff3bc9e5ff7be5f6880cf842e99e5aa199e1"
+          live = os.environ["EXPECTED_MAIN"]
+          sample = "delivery/examples/template-integrity/sample"
+          asset = "templates/kustomize/http-service/1.0.0"
+
+          def require(condition, message):
+              if not condition:
+                  sys.exit(message)
+
+          def git(*args, data="", where=repo):
+              return subprocess.check_output(
+                  ["git", "-C", str(where), "-c", "user.name=Fixture",
+                   "-c", "user.email=fixture@example.invalid", *args], input=data, text=True).strip()
+
+          def tree(rev, path):
+              return git("rev-parse", "--verify", rev + ":" + path)
+
+          def project(oid):
+              return git("commit-tree", oid, "-m", "Detached read-only catalog snapshot")
+
+          require(os.environ["GITHUB_REPOSITORY_ID"] == "1506892678", "wrong destination")
+          require(git("rev-parse", "HEAD", where=publisher) == authority, "wrong publisher revision")
+          require(git("rev-parse", "refs/remotes/origin/main") == live, "refresh the base before testing")
+          require(git("rev-parse", a + "^1") == git("rev-parse", b + "^1") == old, "proposals do not share the base")
+          require(not git("ls-tree", old, "--", "fixtures/catalog"), "catalog already present")
+          os.environ["GIT_ALTERNATE_OBJECT_DIRECTORIES"] = git("rev-parse", "--absolute-git-dir", where=publisher) + "/objects"
+          # Accept only exact subtrees of the approved source snapshot.
+          rows = git("ls-tree", tree(authority, sample), "--", "templates", "components", "delivery")
+          require(len(rows.splitlines()) == 3, "incomplete publisher")
+          source_tree = git("mktree", data=rows + "\n")
+          require(source_tree == tree(a, "fixtures/catalog"), "matching proposal differs from publisher")
+          require(tree(b, "fixtures/catalog") != source_tree, "competing proposal must differ")
+          source = project(source_tree)
+          initial = project(git("mktree"))
+          first = project(tree(a, "fixtures/catalog"))
+          second = project(tree(b, "fixtures/catalog"))
+
+          # Import only verifier objects from the pinned, protected sandbox main.
+          trusted = Path(os.environ["RUNNER_TEMP"]) / "trusted"
+          trusted.mkdir()
+          for name in ("common.py", "template_inputs.py", "template_integrity.py"):
+              path = "scripts/delivery/" + name
+              require(tree(live, path) == tree(old, path), "unexpected verifier update")
+              (trusted / name).write_bytes(subprocess.check_output(["git", "-C", repo, "cat-file", "blob", live + ":" + path]))
+          sys.path[:0] = [str(trusted), str(trusted.parent / "deps")]
+          import template_integrity as verifier
+
+          def expect(case, result, status, reasons=()):
+              print("RESULT", case, json.dumps(result, sort_keys=True), flush=True)
+              require(result["status"] == status and [x["reason"] for x in result["issues"]] == list(reasons), case)
+              if reasons:
+                  require(all(i["id"] == asset for i in result["issues"]), "unexpected rejected ID")
+
+          print("REVISIONS", "main", live, "publisher", authority, "a", a, "b", b)
+          print("CATALOG", source_tree, tree(b, "fixtures/catalog"))
+          for name, candidate in (("first", first), ("second", second)):
+              scan = verifier.inspect(repo, "scan", head=candidate)
+              require(scan["asset_count"] == 3, "lost an asset")
+              expect(name + "_scan", scan, "consistent")
+              expect(name + "_old_base", verifier.inspect(repo, "compare", base=initial, head=candidate), "review_required")
+          expect("matching_import", verifier.inspect(repo, "compare", base=initial, head=first, authority=source), "review_required")
+          expect("mismatched_import", verifier.inspect(repo, "compare", base=initial, head=second, authority=source),
+                 "rejected", ["authority_mismatch"])
+          if live != old:
+              require(git("rev-list", "-1", "--parents", live).split() == [live, old, a], "unreviewed parents")
+              require(git("rev-parse", live + "^{tree}") == git("rev-parse", a + "^{tree}"), "unexpected merged tree")
+              current = project(tree(live, "fixtures/catalog"))
+              expect("post_merge", verifier.inspect(repo, "compare", base=initial, head=current, authority=source), "review_required")
+              expect("first_again", verifier.inspect(repo, "compare", base=current, head=first), "unchanged")
+              expect("second_new_base", verifier.inspect(repo, "compare", base=current, head=second),
+                     "rejected", ["published_content_changed"])
+              expect("second_new_base_import", verifier.inspect(repo, "compare", base=current, head=second, authority=source),
+                     "rejected", ["published_content_changed", "authority_mismatch"])
+          print("PASS isolated catalogs only. No promotion or publication.")
+          PY
