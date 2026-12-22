@@ -1,7 +1,0 @@
-{
-  "schema_version": 1,
-  "id": "templates/kustomize/sandbox/1.0.0",
-  "tree_sha256": "sha256:7dd17bf269ec150a6bf132443ae313c7a7132a1a1da208fa769ff05a9845c3c4",
-  "dependencies": [],
-  "closure_sha256": "sha256:cbba1ea0bbc9a6d47662a36db166e31b0b3a5134f261fe21c9df7eb034623c74"
-}
