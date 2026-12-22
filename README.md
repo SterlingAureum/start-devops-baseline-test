@@ -31,6 +31,12 @@ actual merge tree and wait for the push checks. For rejections, record the
 GitHub response and verify that the base tip did not move. Do not merge
 negative test branches.
 
+GitHub can regenerate the temporary merge commit while both parents and
+the file tree remain unchanged. Compare the logged checked SHA with the
+live PR merge ref before admission. If it changed, obtain a fresh PR event
+and verify that revision. A successful check shown on the head alone
+does not identify the tested merge. The final push has its own commit ID.
+
 A pull request can edit its own workflow. The two Actions jobs cannot
 attest to their own identity. A separately managed GitHub App must issue
 `trusted template admission` before accepting any shared publication.
