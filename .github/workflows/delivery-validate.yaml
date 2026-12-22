@@ -112,7 +112,7 @@ jobs:
                   or result["status"] not in ("empty", "unchanged")):
               sys.exit("Template comparison rejected or publication requires independent review")
           with open(os.environ["GITHUB_OUTPUT"], "a") as output:
-              print("checked_sha=" + base, file=output)
+              print("checked_sha=" + head, file=output)
           PY
 
   quality-gates:

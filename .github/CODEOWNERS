@@ -3,3 +3,5 @@
 
 # Governance and workflow configuration
 /.github/ @SterlingAureum @SterlingAureumT1
+
+# Synthetic drift for the isolated negative test.
