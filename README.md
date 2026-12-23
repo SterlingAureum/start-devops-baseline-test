@@ -1,60 +1,39 @@
-# Template gate rehearsal
+# Template publication and import rehearsal
 
-This public sandbox tests pull request checks against GitHub's proposed merge
-and checks the resulting merge commit on `main`. It has no deployment,
-publication, or cloud access steps. Use the **Create a merge commit** method.
+This isolated repository uses two mandatory GitHub Actions checks and a
+separate code-owner approval on protected main. It has no cloud deployment,
+package push, credential or external publishing step. A merge here records
+synthetic examples only.
 
-## Trust and scope
+## Review the installation separately
 
-- The initial base is `8b4683b4067a68584e4f4fb4c79001cec77e7aa6`.
-  Only that base reads the three verifier modules from the
-  [pinned upstream revision](https://github.com/SterlingAureum/startup-devops-baseline/tree/e634ff3bc9e5ff7be5f6880cf842e99e5aa199e1/scripts/delivery).
-  Their bytes and modes are checked on the candidate. The MIT license
-  in this repository matches the upstream license.
-- Later events import only the modules stored in the protected base.
-  Ordinary changes to the workflow, owners or scripts are blocked by the
-  comparison step. Changes to that policy require separate review.
-- The sample under `fixtures/reference` is scanned in a detached Git snapshot.
-  It contains one synthetic Kustomize version and a matching record. The
-  repository's active publication roots stay empty. New versions require
-  independent review and are blocked by this workflow.
-- The two checks are `delivery template-integrity` and `delivery quality-gates`.
-  The aggregate runs even after a skipped or failed comparison and accepts
-  only success for the exact event SHA. This sandbox tests the template
-  dependency of the upstream aggregate, without the unrelated application jobs.
+The policy installation starts from the protected merge of #6. Only the
+workflow, this guide and two pinned helper blobs may change together.
+It runs the original baseline verifier on empty roots and never executes
+the proposed helpers. Review the workflow itself before approval. For
+subsequent changes the job reads its Python code from the protected base,
+rejects edits to controls or fixtures and compares the actual GitHub test
+merge. The aggregate requires explicit success for the exact event SHA.
 
-## Hosted checks
+## Review a release
 
-Use a separate owner for approval. Check the latest head, both check sources
-and the proposed merge tree before approving. Compare that tree with the
-actual merge tree and wait for the push checks. For rejections, record the
-GitHub response and verify that the base tip did not move. Do not merge
-negative test branches.
+The sandbox permits two separate, one-time batches. Both require a current
+branch, a clean comparison, exact source records, render tests and host
+approval. No proposal may select its own source or role.
 
-GitHub can regenerate the temporary merge commit while both parents and
-the file tree remain unchanged. Compare the logged checked SHA with the
-live PR merge ref before admission. If it changed, obtain a fresh PR event
-and verify that revision. A successful check shown on the head alone
-does not identify the tested merge. The final push has its own commit ID.
+| Operation | Approved input | Render tests |
+| --- | --- | --- |
+| Publish | The staged sandbox Kustomize version 1.0.0 under fixtures/reference on the protected base | Generated ConfigMap and data |
+| Import | The Helm chart, Kustomize base and component from the [pinned example](https://github.com/SterlingAureum/startup-devops-baseline/tree/589906040094d3a9793e7d431c78cf1ed236b56b/delivery/examples/template-integrity/sample) | Chart objects, Kustomize objects and component output |
 
-## Review model
+The approved catalog under fixtures/catalog must match the three pinned
+publisher subtrees. The verifier compares proposed content and records with
+these trusted inputs before rendering isolated copies of approved files.
+A matching request is eligible for review. It still needs approval through
+the branch rule. Any other new batch, rewritten ID, mixed change, missing
+record or comparison failure blocks the update.
 
-Use two required checks from GitHub Actions, strict updates, protected
-verifier code and independent human review. Maintainers must inspect
-changes to the workflow itself. Its source App ID cannot identify a
-specific workflow implementation.
-
-A separately managed GitHub App can supply an additional check named
-`trusted template admission` for a stronger trust boundary. Keep its
-credentials outside the candidate repository. The standard rehearsal
-requires no custom App and leaves live sharing closed.
-
-## Import rehearsal
-
-`fixtures/catalog` is an isolated copy of the managed roots from the
-[pinned public example](https://github.com/SterlingAureum/startup-devops-baseline/tree/e634ff3bc9e5ff7be5f6880cf842e99e5aa199e1/delivery/examples/template-integrity/sample).
-It includes Helm and Kustomize inputs, a component and their records.
-Treat it as a separate repository root for source comparison. The
-ordinary required checks cover the active roots and reference sample.
-Compare this additional catalog separately before approval. Never
-deploy the catalog or treat it as a publication authorization.
+Use **Create a merge commit**. Check that the pushed tree matches the
+reviewed topic tree and the push jobs pass. A failed post-merge recheck
+stops further use and calls for reviewed remediation. Never merge negative
+controls. Keep a separate review boundary for future changes to this policy.
