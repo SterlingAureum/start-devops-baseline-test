@@ -1,4 +1,4 @@
 {
   "name": "upgrade-demo",
-  "replicas": 1
+  "replicas": 2
 }
