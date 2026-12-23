@@ -3,7 +3,7 @@ kind: Deployment
 metadata:
   name: workload
 spec:
-  minReadySeconds: 0
+  minReadySeconds: 7
   replicas: 1
   selector:
     matchLabels: {}

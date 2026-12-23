@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "id": "templates/kustomize/http-service/1.0.0",
-  "tree_sha256": "sha256:824345cdfd6bf08cd8b4a583e12a328b25d239e01a5bf857914afd5776d1c4e1",
+  "tree_sha256": "sha256:db70cb7564026a329a145cb5185551dc07d11ed10bc70e0d5722d9ed19114ebe",
   "dependencies": [
     [
       "component",
@@ -9,5 +9,5 @@
       "sha256:90b0970cdcac93aaf7702dc7c147da17f07d91af9aadb07950f37390f0b6370b"
     ]
   ],
-  "closure_sha256": "sha256:4169a29535d0818692b4b204351f86287daf0be78ae8d195f70c542daeeecded"
+  "closure_sha256": "sha256:8af5b3967531d86a133c129522e7fd7f25a67c33838971dc7d302eef7e5f8956"
 }
