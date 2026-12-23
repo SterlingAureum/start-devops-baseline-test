@@ -15,8 +15,8 @@ concurrency:
 
 env:
   BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
-  BOOTSTRAP: 8b4683b4067a68584e4f4fb4c79001cec77e7aa6
-  UPSTREAM: e634ff3bc9e5ff7be5f6880cf842e99e5aa199e1
+  INSTALL_BASE: cb62ca423ecf46afebdd25ccab4a03ebdc320bd9
+  UPSTREAM: 589906040094d3a9793e7d431c78cf1ed236b56b
 
 jobs:
   template-integrity:
@@ -31,14 +31,13 @@ jobs:
           path: candidate
           fetch-depth: 0
           persist-credentials: false
-      - name: Get the pinned verifier for the initial base only
-        if: env.BASE == env.BOOTSTRAP
+      - name: Get the pinned public catalog
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: SterlingAureum/startup-devops-baseline
           ref: ${{ env.UPSTREAM }}
-          path: bootstrap
-          sparse-checkout: scripts/delivery
+          path: publisher
+          sparse-checkout: delivery/examples/template-integrity/sample
           persist-credentials: false
       - name: Check the actual GitHub snapshot with baseline code
         id: compare
@@ -67,50 +66,63 @@ jobs:
             push)
               [[ "$GITHUB_REF" == refs/heads/main && "$GITHUB_SHA" == "$main" ]] || fail wrong_push_tip
               [[ "$(read_git rev-parse "$GITHUB_SHA^1")" == "$BASE" ]] || fail unexpected_first_parent
-              read_git rev-parse --verify "$GITHUB_SHA^2" >/dev/null || fail expected_merge_commit
+              PR_HEAD=$(read_git rev-parse --verify "$GITHUB_SHA^2") || fail expected_merge_commit
               ;;
             *) fail unexpected_event ;;
           esac
           echo "Event $GITHUB_EVENT_NAME base=$BASE head=$PR_HEAD checked=$GITHUB_SHA tree=$(read_git rev-parse "$GITHUB_SHA^{tree}")"
-          source_repo="$repo"
-          source_sha="$BASE"
-          if [[ "$BASE" == "$BOOTSTRAP" ]]; then
-            source_repo="$GITHUB_WORKSPACE/bootstrap"
-            source_sha="$UPSTREAM"
-            [[ "$(git -C "$source_repo" rev-parse HEAD)" == "$source_sha" ]] || fail wrong_seed
-            read_git diff --quiet --no-ext-diff "$BASE" "$GITHUB_SHA" -- .github/CODEOWNERS || fail owners_changed
-          else
-            read_git diff --quiet --no-ext-diff "$BASE" "$GITHUB_SHA" -- .github scripts || fail control_change
-          fi
+          git_read_blob() { read_git cat-file blob "$BASE:$1"; }
           trusted=$(mktemp -d)
           trap 'rm -rf "$trusted"' EXIT
+          mkdir -p "$trusted/scripts/checks" "$trusted/scripts/delivery"
           for file in common.py template_inputs.py template_integrity.py; do
             path="scripts/delivery/$file"
-            oid=$(git -C "$source_repo" rev-parse --verify "$source_sha:$path")
+            oid=$(read_git rev-parse --verify "$BASE:$path")
             [[ "$(read_git ls-tree "$GITHUB_SHA" -- "$path" | cut -f1)" == "100644 blob $oid" ]] || fail verifier_changed
-            git -C "$source_repo" cat-file blob "$oid" > "$trusted/$file"
+            git_read_blob "$path" > "$trusted/$path"
           done
-          echo "Verifier source $source_sha"
+          if [[ "$BASE" == "$INSTALL_BASE" ]]; then
+            # The installation contains no release or verifier changes.
+            changes=$(read_git diff --no-renames --name-only "$BASE" "$GITHUB_SHA" --)
+            allowed=$(printf '%s\n' .github/workflows/delivery-validate.yaml README.md scripts/checks/sandbox_release.py scripts/checks/template_release.py)
+            [[ "$changes" == "$allowed" ]] || fail expected_policy_only
+            [[ "$(read_git rev-parse "$GITHUB_SHA:scripts/checks/sandbox_release.py")" == "45fbf7ba9fdfee408c8281efcc30eaec6c33f6f9" ]] || fail unexpected_policy
+            [[ "$(read_git rev-parse "$GITHUB_SHA:scripts/checks/template_release.py")" == "ab4721783026b134ce90aa08ef880dfa4e6f77e3" ]] || fail unexpected_helper
+          else
+            read_git diff --quiet --no-ext-diff "$BASE" "$GITHUB_SHA" -- .github scripts fixtures || fail control_change
+            for file in template_release.py sandbox_release.py; do
+              git_read_blob "scripts/checks/$file" > "$trusted/scripts/checks/$file"
+            done
+          fi
+          echo "Verifier source $BASE"
           python3 -I -m pip install --disable-pip-version-check --only-binary=:all: --target "$trusted/deps" PyYAML==6.0.3
           # A disconnected local commit exercises a real lock without publishing an asset.
           tree=$(read_git rev-parse --verify "$GITHUB_SHA:fixtures/reference")
           fixture=$(read_git -c user.name=Sandbox -c user.email=fixture@example.invalid commit-tree "$tree" -m reference)
-          python3 -I - "$trusted" "$repo" "$BASE" "$GITHUB_SHA" "$fixture" <<'PY'
+          python3 -I - "$trusted" "$repo" "$BASE" "$GITHUB_SHA" "$fixture" "$PR_HEAD" <<'PY'
           import json, os, sys
           from pathlib import Path
-          trusted, repo, base, head, fixture = sys.argv[1:]
-          sys.path[:0] = [trusted, trusted + "/deps"]
+          trusted, repo, base, head, fixture, topic = sys.argv[1:]
+          sys.path[:0] = [trusted + "/scripts/checks", trusted + "/scripts/delivery", trusted + "/deps"]
           import template_integrity
           sample = template_integrity.inspect(Path(repo), "scan", head=fixture)
           if (sample["status"] != "consistent" or sample["issues"]
                   or [r["id"] for r in sample["assets"]] != ["templates/kustomize/sandbox/1.0.0"]):
               sys.exit("Invalid reference fixture")
           print("Synthetic fixture verified", sample["assets"][0]["closure_sha256"])
-          result = template_integrity.inspect(Path(repo), "compare", base=base, head=head)
+          if base == os.environ["INSTALL_BASE"]:
+              result = template_integrity.inspect(Path(repo), "compare", base=base, head=head)
+              if result["status"] != "empty":
+                  sys.exit("Policy installation must preserve empty publication roots")
+          else:
+              import sandbox_release
+              publisher = Path(os.environ["GITHUB_WORKSPACE"]) / "publisher"
+              result = sandbox_release.verify(Path(repo), base, head, topic, publisher)
           print(json.dumps(result, sort_keys=True))
           if (result.get("base") != base or result.get("head") != head or result["issues"]
-                  or result["status"] not in ("empty", "unchanged")):
-              sys.exit("Template comparison rejected or publication requires independent review")
+                  or (result["status"] not in ("empty", "unchanged")
+                      and result.get("release", {}).get("tested") is not True)):
+              sys.exit("Unverified event")
           with open(os.environ["GITHUB_OUTPUT"], "a") as output:
               print("checked_sha=" + head, file=output)
           PY
