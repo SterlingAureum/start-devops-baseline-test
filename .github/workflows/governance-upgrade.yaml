@@ -1,0 +1,130 @@
+name: Governance upgrade checks
+on:
+  pull_request:
+    branches: [governance-upgrade]
+  push:
+    branches: [governance-upgrade]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: governance-upgrade-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  template-integrity:
+    name: delivery template-integrity
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    outputs:
+      checked_sha: ${{ steps.compare.outputs.checked_sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Compare four template records using the pinned Team baseline
+        id: compare
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          TOPIC: ${{ github.event.pull_request.head.sha }}
+          BASELINE: 7547ce5c977282e3af33b489ad35704b449aba23
+          GIT_NO_REPLACE_OBJECTS: '1'
+          GIT_NO_LAZY_FETCH: '1'
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          repo="$GITHUB_WORKSPACE"
+          read_git() { git -C "$repo" "$@"; }
+          fail() { echo "::error::$1"; exit 1; }
+          [[ "$GITHUB_REPOSITORY" == SterlingAureum/start-devops-baseline-test &&
+             "$GITHUB_REPOSITORY_ID" == 1506892678 && "$GITHUB_REPOSITORY_OWNER_ID" == 216853547 ]] || fail wrong_repository
+          [[ "$BASE" =~ ^[a-f0-9]{40}$ && "$GITHUB_SHA" =~ ^[a-f0-9]{40}$ &&
+             "$(read_git rev-parse HEAD)" == "$GITHUB_SHA" ]] || fail wrong_revision
+          tip=$(read_git rev-parse --verify refs/remotes/origin/governance-upgrade)
+          case "$GITHUB_EVENT_NAME" in
+            pull_request)
+              [[ "$GITHUB_BASE_REF" == governance-upgrade && "$GITHUB_REF" =~ ^refs/pull/[0-9]+/merge$ ]] || fail wrong_target
+              [[ "$BASE" == "$tip" ]] || fail base_moved
+              ;;
+            push)
+              [[ "$GITHUB_REF" == refs/heads/governance-upgrade && "$GITHUB_SHA" == "$tip" ]] || fail wrong_push
+              TOPIC=$(read_git rev-parse --verify "$GITHUB_SHA^2") || fail expected_merge_commit
+              ;;
+            *) fail wrong_event ;;
+          esac
+          [[ "$TOPIC" =~ ^[a-f0-9]{40}$ &&
+             "$(read_git rev-list -1 --parents "$GITHUB_SHA")" == "$GITHUB_SHA $BASE $TOPIC" ]] || fail wrong_parents
+          read_git merge-base --is-ancestor "$BASELINE" "$BASE" || fail unrelated_baseline
+          read_git merge-base --is-ancestor "$BASE" "$TOPIC" || fail branch_behind
+          tree=$(read_git rev-parse "$GITHUB_SHA^{tree}")
+          [[ "$tree" == "$(read_git rev-parse "$TOPIC^{tree}")" ]] || fail merge_tree_changed
+          echo "Event $GITHUB_EVENT_NAME base=$BASE topic=$TOPIC checked=$GITHUB_SHA tree=$tree"
+          paths=$(read_git diff --no-renames --name-only "$BASE" "$GITHUB_SHA" --)
+          if [[ "$BASE" == "$BASELINE" ]]; then
+            [[ "$paths" == $'.github/workflows/governance-upgrade.yaml\nexamples/service.json' ]] || fail unexpected_setup
+          else
+            [[ "$paths" == examples/service.json ]] || fail unexpected_change
+          fi
+          [[ "$(read_git ls-tree "$GITHUB_SHA" -- examples/service.json)" == "100644 blob "* ]] || fail unexpected_mode
+          trusted=$(mktemp -d)
+          trap 'rm -rf "$trusted"' EXIT
+          for file in common.py template_integrity.py template_inputs.py; do
+            read_git cat-file blob "$BASELINE:scripts/delivery/$file" > "$trusted/$file"
+          done
+          python3 -I -m pip install --disable-pip-version-check --only-binary=:all: --target "$trusted/deps" PyYAML==6.0.3
+          python3 -I - "$trusted" "$repo" "$BASE" "$GITHUB_SHA" <<'PY'
+          import json, sys
+          from pathlib import Path
+          trusted, repo, base, head = sys.argv[1:]
+          sys.path[:0] = [trusted, trusted + "/deps"]
+          import template_integrity
+          report = template_integrity.inspect(Path(repo), "compare", base=base, head=head)
+          print(json.dumps(report, sort_keys=True))
+          if (report.get("base") != base or report.get("head") != head or report["issues"]
+                  or report.get("asset_count") != 4 or report["status"] != "unchanged"):
+              sys.exit("template_check_failed")
+          PY
+          echo "checked_sha=$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+
+  quality-gates:
+    name: delivery quality-gates
+    needs: [template-integrity]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Require explicit success for the current event
+        env:
+          RESULT: ${{ needs.template-integrity.result }}
+          CHECKED: ${{ needs.template-integrity.outputs.checked_sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "Comparison result=$RESULT checked=$CHECKED expected=$GITHUB_SHA"
+          [[ "$RESULT" == success && -n "$CHECKED" && "$CHECKED" == "$GITHUB_SHA" ]]
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Validate the synthetic service without executing candidate code
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
+          python3 -I - <<'PY'
+          import json, os, subprocess
+          def unique(pairs):
+              if len(dict(pairs)) != len(pairs):
+                  raise SystemExit("duplicate_service_key")
+              return dict(pairs)
+          raw = subprocess.check_output(["git", "cat-file", "blob", os.environ["GITHUB_SHA"] + ":examples/service.json"])
+          if len(raw) > 1024:
+              raise SystemExit("oversized_service")
+          value = json.loads(raw.decode("utf-8"), object_pairs_hook=unique)
+          if (type(value) is not dict or set(value) != {"name", "replicas"} or value["name"] != "upgrade-demo"
+                  or type(value["replicas"]) is not int or not 1 <= value["replicas"] <= 3):
+              raise SystemExit("invalid_service")
+          print("Valid upgrade-demo service at", os.environ["GITHUB_SHA"])
+          PY
