@@ -252,6 +252,8 @@ def ownership_test():
     original = workloads(), platform()
     spec = get(*ECHO)["spec"]
     check("FailOnSharedResource=true" in spec["syncPolicy"]["syncOptions"], spec)
+    # Bound only this invalid fixture. Default automated backoff lasts beyond the test deadline.
+    spec["syncPolicy"]["retry"] = {"limit": 1, "backoff": {"duration": "2s", "factor": 1, "maxDuration": "3s"}}
     # Request an actual diff. An identical manifest could be Synced without an operation.
     owner_key = "argocd.argoproj.io/tracking-id"
     marker = "lab.d1.example/duplicate"
@@ -263,7 +265,11 @@ def ownership_test():
         status = get(W, "d1-duplicate").get("status", {})
         op = status.get("operationState", {})
         why = op.get("message", "") + " " + str(status.get("conditions", []))
-        return op.get("phase") in ("Failed", "Error") and re.search("shared|already|part of|managed", why, re.I), [op.get("phase"), why[:450]]
+        rejected_owner = (op.get("phase") in ("Failed", "Error")
+                          and status.get("sync", {}).get("status") == "OutOfSync"
+                          and "Shared resource found" in why and "ConfigMap/d1-echo" in why
+                          and W + "/d1-duplicate" in why and W + "/d1-echo" in why)
+        return rejected_owner, [op.get("phase"), why[:450]]
     proof = wait("duplicate", rejected, limit=70)
     actual = get(APPS, "d1-echo", "cm")["metadata"]["annotations"]
     check(actual[owner_key] == owner and marker not in actual, "ownership changed")
