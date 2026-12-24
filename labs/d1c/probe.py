@@ -179,8 +179,12 @@ def deployment():
     return get(APPS, "d1-api", "deployment")
 
 
+def workload_children():
+    return [stamp(get(*key)) for key in (API, ECHO)] + [stamp(deployment()), stamp(get(APPS, "d1-echo", "cm"))]
+
+
 def workloads():
-    return [stamp(get(*key)) for key in (WR, API, ECHO)] + [stamp(deployment()), stamp(get(APPS, "d1-echo", "cm"))]
+    return [stamp(get(*WR))] + workload_children()
 
 
 def image_ok(version):
@@ -324,7 +328,8 @@ def run():
     k("-n", ROOTS, "delete", APP, WR[1], "--cascade=orphan", "--timeout=25s")
     check(not get(*WR), "root remains")
     synced(PR, PL, API, ECHO)
-    check(stable == platform() and old[1:] == workloads()[1:] and image_ok("3.10")[0], "orphan changed child")
+    check(stable == platform() and old[1:] == workload_children() and image_ok("3.10")[0], "orphan changed child")
+    record("noncascade-exit", workloads_root_absent=True, children_and_targets_retained=True, platform_unchanged=True)
     root(WR, version="3.10")
     synced(*ALL)
     now = workloads()
