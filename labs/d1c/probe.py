@@ -176,25 +176,31 @@ def expected_error(key, condition, regex):
             if c["type"] == condition and re.search(regex, c["message"], re.I):
                 return True, c["message"][:320]
         return False, [status.get("conditions"), status.get("operationState", {}).get("message")]
-    return wait(key, examine)
+    return wait(key, examine, limit=65)
 
 
 def negative_tests():
     original = workloads(), platform()
     for name, project, dest, regex in [
-        ("invalid-target", "d1-workloads", OBS, "destination.*not permitted|not permitted.*destination"),
-        ("invalid-project", "d1-platform", OBS, "not allowed|not permitted|not authorized|not exist|cannot reference|may not be used"),
+        ("invalid-target", "d1-workloads", OBS, "destination.*not permitted|not permitted.*destination|destination.*observability.*do not match any of the allowed destinations.*d1-workloads"),
+        ("invalid-project", "d1-platform", OBS, "not allowed|not permitted|not authorized|not exist|cannot reference|may not be used|invalid project|forbidden|cannot use|not valid for"),
     ]:
         # No automated sync. Only ask Argo CD to validate the Application.
         spec = dict(project=project, destination=dict(server=SERVER, namespace=dest),
                     source=dict(repoURL=REPO, targetRevision=SHA, path="labs/d1c/echo"))
         apply(obj(ARGO, "Application", W, name, spec=spec))
         msg = expected_error((W, name), "InvalidSpecError", regex)
+        check(project in msg and (name != "invalid-target" or dest in msg), msg)
         check(not get(OBS, "d1-echo", "cm"), "bad target received a resource")
         k("-n", W, "delete", APP, name, "--timeout=25s")
         record(name, condition="InvalidSpecError", reason=msg)
     spec = get(*ECHO)["spec"]
     check("FailOnSharedResource=true" in spec["syncPolicy"]["syncOptions"], spec)
+    # Request an actual diff. An identical manifest could be Synced without an operation.
+    owner_key = "argocd.argoproj.io/tracking-id"
+    marker = "lab.d1.example/duplicate"
+    owner = get(APPS, "d1-echo", "cm")["metadata"]["annotations"][owner_key]
+    spec["source"]["kustomize"] = {"commonAnnotations": {marker: "must-not-apply"}}
     apply(obj(ARGO, "Application", W, "d1-duplicate", spec=spec))
 
     def rejected():
@@ -202,10 +208,12 @@ def negative_tests():
         op = status.get("operationState", {})
         why = op.get("message", "") + " " + str(status.get("conditions", []))
         return op.get("phase") in ("Failed", "Error") and re.search("shared|already|part of|managed", why, re.I), [op.get("phase"), why[:450]]
-    proof = wait("duplicate", rejected)
+    proof = wait("duplicate", rejected, limit=70)
+    actual = get(APPS, "d1-echo", "cm")["metadata"]["annotations"]
+    check(actual[owner_key] == owner and marker not in actual, "ownership changed")
     k("-n", W, "delete", APP, "d1-duplicate", "--timeout=25s")
     check((workloads(), platform()) == original, "unexpected change during negative tests")
-    record("duplicate-owner", rejected=proof)
+    record("duplicate-owner", rejected=proof, tracking_unchanged=True, marker_absent=True)
 
 
 def run():
