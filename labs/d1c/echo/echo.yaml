@@ -1,0 +1,7 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: d1-echo
+  namespace: startup-apps
+data:
+  stable: "yes"

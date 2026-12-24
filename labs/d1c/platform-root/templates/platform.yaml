@@ -1,0 +1,22 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: d1-platform
+  namespace: argocd-platform-apps
+spec:
+  project: d1-platform
+  source:
+    repoURL: {{ required "repository" .Values.repository | quote }}
+    targetRevision: {{ required "revision" .Values.revision | quote }}
+    path: labs/d1c/platform
+    helm:
+      valuesObject:
+        database: {{ .Values.database | quote }}
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: observability
+  syncPolicy:
+    automated:
+      prune: false
+      selfHeal: true
+    syncOptions: [FailOnSharedResource=true]

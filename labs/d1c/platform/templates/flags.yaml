@@ -1,0 +1,7 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: d1-platform
+  namespace: observability
+data:
+  database: {{ .Values.database | quote }}

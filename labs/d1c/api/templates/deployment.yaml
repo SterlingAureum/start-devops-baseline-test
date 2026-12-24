@@ -1,0 +1,28 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: d1-api
+  namespace: startup-apps
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: d1-api
+  template:
+    metadata:
+      labels:
+        app: d1-api
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: placeholder
+          image: registry.k8s.io/pause:{{ required "image version" .Values.version }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]

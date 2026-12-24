@@ -1,0 +1,46 @@
+name: D1C dual Root rehearsal
+on:
+  push:
+    branches: [test/d1c-dual-root-20261224]
+    paths: ['.github/workflows/d1c-dual-root.yml', 'labs/d1c/**']
+
+permissions:
+  contents: read
+jobs:
+  dual-root:
+    if: github.repository == 'SterlingAureum/start-devops-baseline-test'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      CLUSTER: d1c-${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Create isolated kind and install Argo CD
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          export KUBECONFIG="$RUNNER_TEMP/$CLUSTER.kubeconfig"
+          echo "KUBECONFIG=$KUBECONFIG" >> "$GITHUB_ENV"
+          kind version
+          existing="$(kind get clusters)"
+          if grep -Fxq "$CLUSTER" <<< "$existing"; then exit 1; fi
+          touch "$RUNNER_TEMP/$CLUSTER.owned"
+          kind create cluster --name "$CLUSTER" --kubeconfig "$KUBECONFIG" --wait 120s
+          test "$(kubectl config current-context)" = "kind-$CLUSTER"
+          kubectl create namespace argocd
+          kubectl apply --server-side -n argocd -f https://raw.githubusercontent.com/argoproj/argo-cd/v3.5.2/manifests/install.yaml
+          kubectl wait --for=condition=Established crd/applications.argoproj.io crd/appprojects.argoproj.io --timeout=90s
+      - name: Verify independent sync, permissions, recovery and retention
+        run: python3 -u labs/d1c/probe.py
+      - name: Remove just this run's kind cluster
+        if: always()
+        run: |
+          set -euo pipefail
+          if [[ -f "$RUNNER_TEMP/$CLUSTER.owned" ]]; then
+            kind delete cluster --name "$CLUSTER"
+            remaining="$(kind get clusters)"
+            if grep -Fxq "$CLUSTER" <<< "$remaining"; then exit 1; fi
+            echo "Removed $CLUSTER"
+          fi

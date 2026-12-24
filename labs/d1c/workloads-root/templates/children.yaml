@@ -1,0 +1,27 @@
+{{- range $name := list "api" "echo" }}
+---
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: d1-{{ $name }}
+  namespace: argocd-workload-apps
+spec:
+  project: d1-workloads
+  source:
+    repoURL: {{ required "repository" $.Values.repository | quote }}
+    targetRevision: {{ required "revision" $.Values.revision | quote }}
+    path: labs/d1c/{{ if and (eq $name "api") $.Values.fault }}missing{{ else }}{{ $name }}{{ end }}
+    {{- if eq $name "api" }}
+    helm:
+      valuesObject:
+        version: {{ required "image version" $.Values.version | quote }}
+    {{- end }}
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: startup-apps
+  syncPolicy:
+    automated:
+      prune: false
+      selfHeal: true
+    syncOptions: [FailOnSharedResource=true]
+{{- end }}
