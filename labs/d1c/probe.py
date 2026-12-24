@@ -61,6 +61,46 @@ def wait(label, examine, limit=145):
         time.sleep(3)
 
 
+def summary(key):
+    app = get(*key)
+    status = app.get("status", {})
+    op = status.get("operationState", {})
+    return dict(app=key[1], exists=bool(app), sync=status.get("sync", {}).get("status"),
+                health=status.get("health", {}).get("status"), phase=op.get("phase"),
+                message=op.get("message", "")[:450],
+                reasons=[[c["type"], c["message"][:400]] for c in status.get("conditions", [])])
+
+
+def bootstrap_gate():
+    start = time.monotonic()
+    last = None
+    refreshed = set()
+    restarted = False
+    while True:
+        elapsed = time.monotonic() - start
+        rows = [summary(PR), summary(PL)]
+        if rows != last:
+            record("bootstrap-state", apps=rows)
+            last = rows
+        if rows[0]["sync"] == "Synced" and gate():
+            return
+        check(elapsed < 195, rows)
+        # Test-only bounded recovery. Never proceed through the gate on a timer.
+        if elapsed > 35 and not restarted and not rows[0]["sync"] and not rows[0]["reasons"]:
+            restarted = True
+            record("retry-controller", reason="no initial root reconciliation")
+            k("-n", CP, "rollout", "restart", "statefulset/argocd-application-controller")
+            k("-n", CP, "rollout", "status", "statefulset/argocd-application-controller", "--timeout=120s")
+        for key, row in zip((PR, PL), rows):
+            if row["exists"] and row["sync"] != "Synced" and row["phase"] != "Running":
+                for seconds in (25, 85):
+                    if elapsed > seconds and (key, seconds) not in refreshed:
+                        refreshed.add((key, seconds))
+                        k("-n", key[0], "annotate", APP, key[1], "argocd.argoproj.io/refresh=hard", "--overwrite")
+                        record("retry-refresh", app=key[1], threshold=seconds)
+        time.sleep(3)
+
+
 def ready(key):
     app = get(*key)
     status = app.get("status", {})
@@ -115,6 +155,10 @@ def prepare():
     patch("argocd-cmd-params-cm", {"application.namespaces": ",".join([ROOTS, P, W])})
     patch("argocd-cm", {"application.resourceTrackingMethod": "annotation"})
     for item in ("deployment/argocd-server", "statefulset/argocd-application-controller"):
+        resource, name = item.split("/")
+        env = get(CP, name, resource)["spec"]["template"]["spec"]["containers"][0].get("env", [])
+        check(any(var.get("valueFrom", {}).get("configMapKeyRef", {}).get("key") == "application.namespaces"
+                  for var in env), "application.namespaces parameter not wired in " + name)
         k("-n", CP, "rollout", "restart", item)
     for item in ("deployment/argocd-repo-server", "deployment/argocd-server",
                  "statefulset/argocd-application-controller"):
@@ -174,7 +218,7 @@ def expected_error(key, condition, regex):
         status = get(*key).get("status", {})
         for c in status.get("conditions", []):
             if c["type"] == condition and re.search(regex, c["message"], re.I):
-                return True, c["message"][:320]
+                return True, c["message"][:600]
         return False, [status.get("conditions"), status.get("operationState", {}).get("message")]
     return wait(key, examine, limit=65)
 
@@ -226,7 +270,7 @@ def run():
     prepare()
     check(not gate() and not get(*WR), "bootstrap must wait")
     root(PR, database="off")
-    wait("bootstrap prerequisite", lambda: (gate(), ready(PL)[1]), limit=210)
+    bootstrap_gate()
     synced(PR, PL)
     check(not get(*WR), "unexpected workloads root")
     record("platform-first", prerequisite="ready", workloads_before_gate=False)
@@ -282,4 +326,12 @@ def run():
 
 
 if __name__ == "__main__":
-    run()
+    try:
+        run()
+    except Exception:
+        if (os.environ.get("GITHUB_ACTIONS") == "true"
+                and re.fullmatch(r"d1c-\d+-\d+", os.environ.get("CLUSTER", ""))
+                and k("config", "current-context") == "kind-" + os.environ["CLUSTER"]):
+            for key in ALL:
+                record("failure-state", detail=summary(key))
+        raise
