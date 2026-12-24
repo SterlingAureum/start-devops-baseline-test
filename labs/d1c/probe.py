@@ -225,19 +225,27 @@ def expected_error(key, condition, regex):
 
 def negative_tests():
     original = workloads(), platform()
-    for name, project, dest, regex in [
-        ("invalid-target", "d1-workloads", OBS, "destination.*not permitted|not permitted.*destination|destination.*observability.*do not match any of the allowed destinations.*d1-workloads"),
-        ("invalid-project", "d1-platform", OBS, "not allowed|not permitted|not authorized|not exist|cannot reference|may not be used|invalid project|forbidden|cannot use|not valid for"),
+    for name, project, dest, kind, expected in [
+        ("invalid-target", "d1-workloads", OBS, "InvalidSpecError",
+         f"application destination server '{SERVER}' and namespace '{OBS}' "
+         "do not match any of the allowed destinations in project 'd1-workloads'"),
+        ("invalid-project", "d1-platform", OBS, "UnknownError",
+         f"application 'invalid-project' in namespace '{W}' is not permitted to use project 'd1-platform'"),
     ]:
         # No automated sync. Only ask Argo CD to validate the Application.
         spec = dict(project=project, destination=dict(server=SERVER, namespace=dest),
                     source=dict(repoURL=REPO, targetRevision=SHA, path="labs/d1c/echo"))
         apply(obj(ARGO, "Application", W, name, spec=spec))
-        msg = expected_error((W, name), "InvalidSpecError", regex)
-        check(project in msg and (name != "invalid-target" or dest in msg), msg)
+        msg = expected_error((W, name), kind, "^" + re.escape(expected) + "$")
+        check(msg == expected and get(CP, project, "appprojects.argoproj.io"), msg)
         check(not get(OBS, "d1-echo", "cm"), "bad target received a resource")
         k("-n", W, "delete", APP, name, "--timeout=25s")
-        record(name, condition="InvalidSpecError", reason=msg)
+        record(name, condition=kind, reason=msg)
+    check((workloads(), platform()) == original, "unexpected change during denials")
+
+
+def ownership_test():
+    original = workloads(), platform()
     spec = get(*ECHO)["spec"]
     check("FailOnSharedResource=true" in spec["syncPolicy"]["syncOptions"], spec)
     # Request an actual diff. An identical manifest could be Synced without an operation.
@@ -322,6 +330,8 @@ def run():
     now = workloads()
     check(now[0][0] != old[0][0] and now[1:] == old[1:] and platform() == stable, "reattach mismatch")
     record("noncascade-reinstall", root_replaced=True, children_and_targets_retained=True, platform_unchanged=True)
+    ownership_test()
+    synced(*ALL)
     record("pass", revision=SHA, cluster=cluster)
 
 
@@ -332,6 +342,6 @@ if __name__ == "__main__":
         if (os.environ.get("GITHUB_ACTIONS") == "true"
                 and re.fullmatch(r"d1c-\d+-\d+", os.environ.get("CLUSTER", ""))
                 and k("config", "current-context") == "kind-" + os.environ["CLUSTER"]):
-            for key in ALL:
+            for key in (*ALL, (W, "invalid-target"), (W, "invalid-project"), (W, "d1-duplicate")):
                 record("failure-state", detail=summary(key))
         raise
